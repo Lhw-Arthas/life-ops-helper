@@ -4,12 +4,14 @@ from __future__ import annotations
 import os
 import re
 import sys
+import threading
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
 import yaml
 
 from core import engine, excel_io
+from core.semantic import SemanticEngine
 
 APP_TITLE = "寿险保全运维助手"
 
@@ -31,6 +33,13 @@ class OperationsApp:
         self.data_dir = os.path.join(self.base_dir, "data")
         self.history_path = os.path.join(self.data_dir, "history_tickets.xlsx")
         self.index_path = os.path.join(self.data_dir, "tfidf_index.json")
+        self.semantic_index_path = os.path.join(self.data_dir, "semantic_index.npz")
+        self.model_dir = os.path.join(self.base_dir, "models", "bge-small-zh-int8")
+        self._tfidf_index = None
+        self.semantic_engine = SemanticEngine(self.model_dir)
+        self._semantic_index = self.semantic_engine.load_index(self.semantic_index_path)
+        self._suspend_entity_trace = False
+        self._training_thread = None
         os.makedirs(self.data_dir, exist_ok=True)
         excel_io.ensure_history_template(self.history_path)
         self.config = self._load_config()
@@ -110,7 +119,7 @@ class OperationsApp:
             self.entity_vars[name] = var
             entry = ttk.Entry(row, textvariable=var)
             entry.pack(side="left", fill="x", expand=True)
-            var.trace_add("write", lambda *_args: self._render_current())
+            var.trace_add("write", self._on_entity_change)
 
         output = ttk.Panedwindow(right, orient="horizontal")
         output.pack(fill="both", expand=True, pady=5)
@@ -214,7 +223,10 @@ class OperationsApp:
         top = ttk.Frame(self.history_tab)
         top.pack(fill="x", padx=8, pady=8)
         ttk.Button(top, text="批量导入历史 XLSX/CSV", command=self.import_history).pack(side="left", padx=3)
-        ttk.Button(top, text="执行本地模型训练", command=self.train_local).pack(side="left", padx=3)
+        self.train_button = ttk.Button(top, text="执行本地模型训练", command=self.train_local)
+        self.train_button.pack(side="left", padx=3)
+        self.training_status = tk.StringVar(value="")
+        ttk.Label(top, textvariable=self.training_status).pack(side="left", padx=8)
         self.rule_recommendations = []
         ttk.Label(self.history_tab, text="规则库智能优化建议（勾选新增规则草稿或关键词扩充建议后同步）").pack(anchor="w", padx=10)
         self.recommendation_tree = self._scrolled_tree(self.history_tab, columns=("checked", "title", "detail"), show="headings", height=14)
@@ -275,7 +287,18 @@ class OperationsApp:
         if index >= len(self.filtered_tickets):
             return
         self.current_ticket = self.filtered_tickets[index]
+        self._suspend_entity_trace = True
+        try:
+            entities = engine.extract_entities(self._all_text(self.current_ticket), self.config.get("extractors", {}))
+            for key, var in self.entity_vars.items():
+                var.set(entities.get(key, ""))
+        finally:
+            self._suspend_entity_trace = False
         self._render_current()
+
+    def _on_entity_change(self, *_args):
+        if not self._suspend_entity_trace:
+            self._render_current()
 
     def _render_current(self):
         if not self.current_ticket:
@@ -283,13 +306,12 @@ class OperationsApp:
         record = self.current_ticket
         combined = self._all_text(record)
         entities = engine.extract_entities(combined, self.config.get("extractors", {}))
-        for key, var in self.entity_vars.items():
-            if not var.get():
-                var.set(entities.get(key, ""))
-        context = dict(entities)
+        context = {name: "" for name in self.config.get("extractors", {})}
+        context.update(entities)
         context.update({key: var.get() for key, var in self.entity_vars.items()})
-        context.setdefault("transferd_policy_code", "")
-        context.setdefault("effective_date", "")
+        for name in ("srm_id", "policy_no", "endorsement_no", "db_table_col", "menu_path",
+                     "transferd_policy_code", "effective_date"):
+            context.setdefault(name, "")
         rule = engine.match_rule(self.rules, combined, record)
         sql, opinion = engine.render_rule(rule, context)
         sensitive = self._is_sensitive(record.get("是否涉及客户敏感信息提取", ""))
@@ -313,9 +335,12 @@ class OperationsApp:
 
     def _refresh_similar(self, record):
         self.similar_tree.delete(*self.similar_tree.get_children())
-        index = engine.load_tfidf(self.index_path)
+        if self._tfidf_index is None:
+            self._tfidf_index = engine.load_tfidf(self.index_path)
         query = "{} {}".format(record.get("标题", ""), record.get("详述", ""))
-        for item in engine.search_similar(query, index, 3):
+        for item in engine.search_similar(query, self._tfidf_index, 3,
+                                          semantic_engine=self.semantic_engine,
+                                          semantic_index=self._semantic_index):
             self.similar_tree.insert("", "end", values=(item.get("ticket", ""), "{:.3f}".format(item.get("score", 0)),
                                                            item.get("title", ""), item.get("opinion", "")))
 
@@ -377,13 +402,41 @@ class OperationsApp:
             messagebox.showerror("导入失败", str(exc))
 
     def train_local(self):
+        if self._training_thread is not None and self._training_thread.is_alive():
+            return
+        snapshot = [dict(record) for record in self.history_records]
+        self.train_button.configure(state="disabled")
+        self.training_status.set("正在构建 TF-IDF 与语义索引…")
+        self._training_thread = threading.Thread(target=self._train_local_worker, args=(snapshot,), daemon=True)
+        self._training_thread.start()
+
+    def _train_local_worker(self, records):
         try:
-            index = engine.build_tfidf(self.history_records)
-            engine.save_tfidf(index, self.index_path)
-            self._refresh_suggestions()
-            messagebox.showinfo("训练完成", "本地 TF-IDF 索引已生成，共 {} 条记录。".format(index["document_count"]))
+            tfidf_index = engine.build_tfidf(records)
+            engine.save_tfidf(tfidf_index, self.index_path)
+            semantic_ready = self.semantic_engine.is_available()
+            if semantic_ready:
+                try:
+                    self.semantic_engine.build_index(records, self.semantic_index_path, incremental=False)
+                except Exception:
+                    semantic_ready = False
+            self.root.after(0, lambda: self._finish_training(tfidf_index["document_count"], semantic_ready, None))
         except Exception as exc:
-            messagebox.showerror("训练失败", str(exc))
+            self.root.after(0, lambda error=str(exc): self._finish_training(0, False, error))
+
+    def _finish_training(self, document_count, semantic_ready, error):
+        self.train_button.configure(state="normal")
+        if error:
+            self.training_status.set("训练失败")
+            messagebox.showerror("训练失败", error)
+            return
+        self._tfidf_index = engine.load_tfidf(self.index_path)
+        self._semantic_index = self.semantic_engine.load_index(self.semantic_index_path)
+        semantic_status = "语义引擎已就绪" if semantic_ready else "语义引擎不可用，已保留 TF-IDF 检索"
+        self.training_status.set(semantic_status)
+        self._refresh_suggestions()
+        messagebox.showinfo("训练完成", "TF-IDF 索引已更新，共 {} 条记录。\\n{}。".format(
+            document_count, semantic_status))
 
     def _refresh_suggestions(self):
         if not hasattr(self, "recommendation_tree"):
@@ -568,10 +621,11 @@ class OperationsApp:
     def _test_rule(self):
         text = self.sandbox.get("1.0", "end-1c")
         rule = engine.match_rule(self.rules, text)
-        entities = engine.extract_entities(text, self.config.get("extractors", {}))
-        entities.setdefault("policy_no", "")
-        entities.setdefault("endorsement_no", "")
-        entities.setdefault("effective_date", "")
+        entities = {name: "" for name in self.config.get("extractors", {})}
+        entities.update(engine.extract_entities(text, self.config.get("extractors", {})))
+        for name in ("srm_id", "policy_no", "endorsement_no", "db_table_col", "menu_path",
+                     "transferd_policy_code", "effective_date"):
+            entities.setdefault(name, "")
         sql, opinion = engine.render_rule(rule, entities)
         result = "匹配规则：{}\n\nSQL：\n{}\n\n标准意见：\n{}".format(rule.get("id") if rule else "未匹配", sql, opinion)
         self.rule_result.configure(state="normal")

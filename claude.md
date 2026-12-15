@@ -1,40 +1,33 @@
 # CLAUDE.md - 寿险保全运维助手开发与云端打包规范
 
 ## 1. 环境与核心红线
-- **开发与验证模式**：当前本地机器**没有安装 Python 环境**。Claude Code **严禁在本地执行任何 `python`、`pip` 或 `build.bat` 命令**，仅需专注编写高质量的源代码、配置文件和 GitHub Actions 工作流，所有安装、测试与打包均交由 GitHub Actions 云端执行。
-- **绝对离线与安全**：严禁调用任何大语言模型（LLM API）或外部网络请求。所有规则匹配、实体提取、TF-IDF 相似度计算必须 100% 纯本地运行。
-- **极致轻量化**：仅允许使用 Python 标准库及 `pyyaml`、`jinja2`、`openpyxl`、`pyinstaller`。**严禁引入 `pandas`、`numpy`、`scikit-learn` 等重型库**，确保 `PyInstaller` 打包的 `.exe` 体积控制在 25MB 以内。
-- **外部配置热更新**：必须通过 `getattr(sys, 'frozen', False)` 判断运行环境，基于 `os.path.dirname(sys.executable)`（打包后）或脚本目录动态定位同级的 `config/` 和 `data/` 目录。禁止将配置文件打死在 `.exe` 内部。
-- **数据防泄露安全**：配置 `.gitignore` 排除本地真实台账与索引文件，防止误传至 GitHub。
+- **开发与验证模式**：当前本地机器没有安装 Python 环境。Claude Code **严禁在本地执行任何 `python`、`pip` 或 `build.bat` 命令**；仅编写和检查源代码、配置文件与 GitHub Actions 工作流，安装、测试和打包均交由 GitHub Actions 云端执行。
+- **应用绝对离线**：桌面应用运行时不得发起任何外部网络请求，不得调用 LLM API。规则匹配、实体提取、TF-IDF 与语义向量推理均在本地完成。仅允许 GitHub Actions 构建作业从 HuggingFace 下载本项目指定的静态模型文件；不得在应用运行时下载或更新模型。
+- **依赖与体积控制**：允许 Python 标准库及 `pyyaml`、`jinja2`、`openpyxl`、`pyinstaller`、`onnxruntime`、`numpy`、`tokenizers`。**严禁引入 `torch`、`transformers`、`pandas`、`scikit-learn`** 等依赖，发布 ZIP 体积目标控制在 100MB 以内；云端构建后检查并报告实际压缩包大小。
+- **外置目录与热更新**：通过 `getattr(sys, 'frozen', False)` 判断运行环境，基于 `os.path.dirname(sys.executable)`（打包后）或脚本目录动态定位同级的 `config/`、`data/` 和 `models/`。模型文件放在 `models/bge-small-zh-int8/`，语义索引放在 `data/semantic_index.npz`；配置和模型不得硬编码进程序二进制。
+- **数据防泄露安全**：`.gitignore` 必须排除本地真实台账、TF-IDF/语义索引及本地下载的模型文件。
 
 ## 2. 业务数据结构与清洗规范
 - **标准 11 列表头**：
   `运维号,所属机构,回复时间,处理人,所属系统,请求类型,是否涉及客户敏感信息提取,日志意见,标题,详述,状态`
 - **Excel (`.xlsx`) 脏数据防御**：
-  1. **智能表头定位**：读取 `.xlsx` 时自动扫描前 10 行，找到同时包含 `运维号` 和 `日志意见` 的行作为表头（兼容顶部带合并标题行的系统导出报表），并清除表头首尾空白字符。
-  2. **防精度丢失与变形**：将数字型单元格转为字符串，并正则剔除末尾多余的 `.0`（防止保单号、工单号变成科学计数法或浮点数）；将 `datetime` 对象统一格式化为 `YYYY-MM-DD HH:MM:SS` 或 `HH:MM:SS`。
-  3. **多格式兼容**：全面使用 `openpyxl` 读写 `.xlsx`，同时兼容 `.csv`（`UTF-8-SIG` / `GB18030`）读写。
-  4. **自动初始化空模板**：程序启动时若发现 `data/history_tickets.xlsx` 不存在，自动使用 `openpyxl` 创建带标准 11 列表头的空工作簿。
-- **多记录按单聚合规则**：
-  - 同一个 `运维号` 可能存在多条流转记录（如补充更正意见）。加载数据时必须按 `运维号` 分组聚合，展示完整流转时间线，并将 **`回复时间` 最新的一条记录** 作为主记录和历史匹配的标准答案。
-- **敏感信息合规熔断**：
-  - 当 `是否涉及客户敏感信息提取` 的值为 `1`、`是` 或 `TRUE`（忽略大小写与空格）时，UI 顶部必须显示醒目红色警告条（“⚠️ 涉及客户敏感信息，严禁明文导出！”），且生成的排查 SQL 头部自动附加脱敏提示注释。
+  1. 读取 `.xlsx` 时自动扫描前 10 行，找到同时包含 `运维号` 和 `日志意见` 的行作为表头，并清除表头首尾空白字符。
+  2. 数字单元格转字符串并剔除末尾多余 `.0`；日期时间统一格式化为 `YYYY-MM-DD HH:MM:SS` 或 `HH:MM:SS`。
+  3. 使用 `openpyxl` 读写 `.xlsx`，兼容 `.csv`（`UTF-8-SIG` / `GB18030`）。
+  4. 若 `data/history_tickets.xlsx` 不存在，启动时自动创建带标准 11 列表头的空工作簿。
+- **多记录按单聚合**：同一 `运维号` 的流转记录应聚合展示完整时间线；以 `回复时间` 最新记录作为主记录和历史匹配标准答案。
+- **敏感信息合规熔断**：敏感标识为 `1`、`是` 或 `TRUE`（忽略大小写和空格）时显示红色警告条“⚠️ 涉及客户敏感信息，严禁明文导出！”，生成的排查 SQL 头部附加脱敏提示注释。
 
 ## 3. 代码模块与 GUI 规范 (`tkinter`)
-- 模块化拆分：`main.py`（GUI 入口）、`core/excel_io.py`（Excel/CSV 读写、清洗与按单聚合）、`core/engine.py`（正则提取、YAML 规则匹配、Jinja2 渲染、纯 Python TF-IDF 索引训练与检索）。
-- GUI 采用 `ttk.Notebook` 三标签页布局：
-  1. **Tab 1：日常运维工作台**：
-     - 左侧：导入待处理 `.xlsx/.csv` 或剪贴板粘贴、按 `运维号` 聚合列表、按 `状态` 和 `所属系统` 筛选。
-     - 右侧：自动提取实体卡片（运维号、保单号、批单号、数据库表字段、操作路径，支持手动微调实时刷新模板）、【排查/订正 SQL】文本框 + 一键复制、【标准日志意见】文本框 + 一键复制、导出处理结果 `.xlsx`、单条沉淀入库、底部 Top 3 历史相似工单（双击引用历史意见）。
-  2. **Tab 2：可视化规则配置（免手改 YAML）**：
-     - 左侧：规则列表、新增/删除规则、上移/下移优先级。
-     - 右侧：可视化表单（规则名称、所属系统、请求类型、触发关键词、SQL 模板、日志意见模板）、快捷变量插入按钮（`{{ srm_id }}` 等）、【保存并生效】按钮、以及【规则测试沙盒】（粘贴测试文本实时预览匹配与渲染结果）。
-  3. **Tab 3：历史台账导入与本地训练中心**：
-     - 批量多选导入历史 `.xlsx/.csv` 并按 `运维号` 去重合并（保留最新 `回复时间` 的有效意见，自动过滤仅含“转派”“已阅”的无效日志）存入 `data/history_tickets.xlsx`。
-     - 点击【执行本地模型训练】，用纯 Python 计算历史台账 `标题+详述` 的 TF-IDF 权重生成 `data/tfidf_index.json`，供 Tab 1 计算余弦相似度检索。
-     - 自动挖掘历史库中尚未被现有规则覆盖的 Top 5 高频业务词簇，支持点击【一键生成规则草稿】跳转至 Tab 2。
+- 模块：`main.py`（GUI）、`core/excel_io.py`（Excel/CSV）、`core/engine.py`（规则、TF-IDF 与混合检索）、`core/semantic.py`（ONNX Runtime CPU 语义推理和语义索引）。
+- 使用三标签页：日常工作台、可视化规则配置、历史台账与本地训练中心。保留现有导入、聚合、实体模板、敏感信息警告、规则编辑、历史导入与建议等功能。
+- 语义模型使用 `models/bge-small-zh-int8/model_quantized.onnx` 与 `tokenizer.json`。ONNX Runtime 显式设置 `intra_op_num_threads = 2`，限制 CPU 占用；最大序列长度 256，执行 Mean Pooling 和 L2 归一化。
+- 若语义模型或运行库缺失/加载失败，应用必须无致命错误启动，并退化到 TF-IDF 检索。语义向量索引保存在 `data/semantic_index.npz`，与运维号对应；索引读写须使用安全、不依赖 pickle 的格式。
+- 切换工单时先暂停实体变量监听、清空旧实体并填充新工单实体；模板上下文需为所有提取器和额外变量提供默认空值。索引需缓存于内存，不得每次选工单重复读盘。
+- 本地训练中心同时构建 TF-IDF 与语义索引；耗时操作不得阻塞 GUI。混合排序使用 `0.35 * tfidf_score + 0.65 * semantic_score`，语义不可用时仅使用 TF-IDF。
 
 ## 4. 云端 CI/CD 打包规范 (`.github/workflows/build.yml`)
-- 配置 `windows-latest` + Python 3.11 环境，支持 `push`（`main` 分支及 `v*` 标签）和 `workflow_dispatch` 手动触发。
-- 打包前先执行一次核心模块导入与语法烟雾测试（Smoke Test），确认无语法错误后再执行 `pyinstaller --noconsole --onefile --hidden-import=openpyxl --name "寿险保全运维助手" main.py`。
-- 打包后将 `.exe` 与 `config/rules.yaml`、`data/`（自动生成初始空模板 `history_tickets.xlsx`）组装为 `release_pkg/` 上传 Artifact，并在 `v*` 标签时自动创建 GitHub Release。
+- 使用 `windows-latest`、Python 3.11，支持 `main`、`v*` 标签和 `workflow_dispatch`。
+- 云端安装允许的依赖，执行模块语法与导入 Smoke Test，初始化空历史模板。
+- 构建阶段仅从 `Xenova/bge-small-zh-v1.5` 下载 `onnx/model_quantized.onnx` 和 `tokenizer.json` 到发布目录的 `models/bge-small-zh-int8/`；应用运行时不联网。
+- 使用 PyInstaller `--onedir`，包含 ONNX Runtime 二进制；将程序、`config/rules.yaml`、`data/history_tickets.xlsx` 和外置模型组装为同级目录，压缩成 ZIP 上传 Artifact，并在 `v*` 标签时发布 Release。

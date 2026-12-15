@@ -9,3 +9,7 @@ release_pkg/
 data/*.xlsx
 data/*.csv
 data/*.json
+data/*.npz
+
+# Downloaded model binaries are supplied by the cloud release build.
+models/bge-small-zh-int8/

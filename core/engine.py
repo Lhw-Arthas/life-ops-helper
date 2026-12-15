@@ -122,19 +122,62 @@ def load_tfidf(path: str) -> dict:
     return data if isinstance(data, dict) else {"version": 1, "document_count": 0, "idf": {}, "documents": []}
 
 
-def search_similar(query: str, index: Mapping[str, object], limit: int = 3) -> List[dict]:
+def search_similar(query: str, index: Mapping[str, object], limit: int = 3,
+                   semantic_engine=None, semantic_index: Optional[Mapping[str, object]] = None) -> List[dict]:
+    """Search with TF-IDF, optionally blending in local semantic similarity."""
     idf = index.get("idf", {})
     terms = Counter(tokenize(query))
     weighted = {term: (1 + math.log(count)) * float(idf.get(term, 0.0)) for term, count in terms.items() if idf.get(term)}
     norm = math.sqrt(sum(value * value for value in weighted.values())) or 1.0
     query_vector = {term: value / norm for term, value in weighted.items()}
+    tfidf_documents = index.get("documents", [])
+    tfidf_scores = {}
+    documents_by_ticket = {}
+    for document in tfidf_documents:
+        ticket = str(document.get("ticket", ""))
+        documents_by_ticket[ticket] = dict(document)
+        tfidf_vector = document.get("vector", {})
+        tfidf_scores[ticket] = sum(value * float(tfidf_vector.get(term, 0.0)) for term, value in query_vector.items())
+
+    semantic_scores = {}
+    semantic_documents = {}
+    try:
+        available = semantic_engine is not None and semantic_engine.is_available()
+        semantic_docs = semantic_index or {}
+        semantic_tickets = semantic_docs.get("tickets", [])
+        matrix = semantic_docs.get("vectors", [])
+        if available and len(semantic_tickets) and len(matrix) == len(semantic_tickets):
+            encoded = semantic_engine.encode([query])
+            if encoded is not None and len(encoded):
+                query_embedding = encoded[0]
+                for position, ticket in enumerate(semantic_tickets):
+                    semantic_scores[str(ticket)] = max(0.0, float((matrix[position] * query_embedding).sum()))
+                    semantic_documents[str(ticket)] = {
+                        "ticket": str(ticket),
+                        "title": semantic_docs.get("titles", [""] * len(semantic_tickets))[position],
+                        "description": semantic_docs.get("descriptions", [""] * len(semantic_tickets))[position],
+                        "opinion": semantic_docs.get("opinions", [""] * len(semantic_tickets))[position],
+                    }
+    except Exception:
+        semantic_scores = {}
+        semantic_documents = {}
+
+    use_hybrid = bool(semantic_scores)
+    candidates = set(tfidf_scores)
+    if use_hybrid:
+        candidates.update(semantic_scores)
     results = []
-    for document in index.get("documents", []):
-        vector = document.get("vector", {})
-        score = sum(value * float(vector.get(term, 0.0)) for term, value in query_vector.items())
-        if score > 0:
-            results.append({**document, "score": score})
+    for ticket in candidates:
+        tfidf_score = tfidf_scores.get(ticket, 0.0)
+        semantic_score = semantic_scores.get(ticket, 0.0) if use_hybrid else 0.0
+        score = 0.35 * tfidf_score + 0.65 * semantic_score if use_hybrid else tfidf_score
+        if score <= 0:
+            continue
+        document = dict(documents_by_ticket.get(ticket) or semantic_documents.get(ticket, {"ticket": ticket}))
+        document.update({"tfidf_score": tfidf_score, "semantic_score": semantic_score, "score": score})
+        results.append(document)
     return sorted(results, key=lambda row: row["score"], reverse=True)[:max(0, limit)]
+
 
 
 def _record_search_text(record: Mapping[str, object]) -> str:
