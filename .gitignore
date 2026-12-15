@@ -1,0 +1,11 @@
+__pycache__/
+*.py[cod]
+build/
+dist/
+*.spec
+release_pkg/
+
+# Local operational records and generated indexes must never be committed.
+data/*.xlsx
+data/*.csv
+data/*.json

@@ -1,0 +1,51 @@
+extractors:
+  srm_id: 'SRM-\d{8}-\d{4}'
+  policy_no: '(?<!\d)\d{10,16}(?!\d)'
+  endorsement_no: '(?i)批单号[：:\s]*([A-Z0-9]+)'
+  db_table_col: '[a-zA-Z0-9_]+\.[a-zA-Z0-9_]+'
+  menu_path: '路径[：:]([^。\n]+)'
+rules:
+  - id: RULE_001
+    name: 红利/生存金转万能 transferd_policy_code 为空数据修正
+    system: '*'
+    request_type: '*'
+    keywords: [红利, 生存金, 万能, transferd_policy_code]
+    sql_template: |-
+      -- 排查：确认转万能目标保单编码为空的记录；执行前请核对业务条件。
+      SELECT *
+      FROM policy_transfer_detail
+      WHERE (transferd_policy_code IS NULL OR TRIM(transferd_policy_code) = '')
+        AND (policy_no = '{{ policy_no }}' OR '{{ policy_no }}' = '');
+
+      -- 订正：请先完成数据核实与备份，再按审批后的目标值执行。
+      -- UPDATE policy_transfer_detail
+      -- SET transferd_policy_code = '{{ transferd_policy_code }}'
+      -- WHERE policy_no = '{{ policy_no }}'
+      --   AND (transferd_policy_code IS NULL OR TRIM(transferd_policy_code) = '');
+    opinion_template: >-
+      经核实，红利/生存金转万能数据的 transferd_policy_code 为空。个单建议通过运维个单处理；批量场景请提供完整清单评估后统一处理。订正前请核实目标保单编码并按变更流程审批。
+  - id: RULE_002
+    name: 贷款清偿批单删除与生存金重跑
+    system: '*'
+    request_type: '*'
+    keywords: [贷款清偿, 生存金重跑, 贷款批单]
+    sql_template: |-
+      -- 排查关联贷款清偿批单与保单信息
+      SELECT *
+      FROM policy_endorsement
+      WHERE endorsement_no = '{{ endorsement_no }}'
+         OR policy_no = '{{ policy_no }}';
+
+      -- 删除、重新清偿及生存金重跑属于生产变更操作，请完成核对、审批和备份后按标准流程执行。
+    opinion_template: >-
+      请核实并删除对应贷款清偿批单，重新执行贷款清偿后重跑生存金转万能。请同步核对对应计息规则及生效日期，确认重跑结果与业务清单一致后反馈。
+  - id: RULE_003
+    name: 线上平台开户行/收退费银行范围配置
+    system: '*'
+    request_type: '*'
+    keywords: [平台开户行, 收退费银行, 银行范围配置, 线上开户]
+    sql_template: |-
+      -- 此需求为功能配置，无需数据库订正。
+      -- 操作路径：{{ menu_path }}
+    opinion_template: >-
+      请进入“保全-线上保全功能配置-收退费银行范围配置”，按审批通过的业务范围维护平台开户行及收退费银行配置。保存后请验证线上展示及收退费流程。

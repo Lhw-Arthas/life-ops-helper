@@ -1,0 +1,57 @@
+name: Build Windows application
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install build dependencies
+        run: python -m pip install --upgrade pyyaml jinja2 openpyxl pyinstaller
+
+      - name: Smoke test and initialize history template
+        run: >-
+          python -c "import ast,pathlib; [ast.parse(p.read_text(encoding='utf-8'), filename=str(p)) for p in [pathlib.Path('main.py'), pathlib.Path('core/__init__.py'), pathlib.Path('core/excel_io.py'), pathlib.Path('core/engine.py')]]; from core.excel_io import ensure_history_template; ensure_history_template('data/history_tickets.xlsx'); import main; import core.engine"
+
+      - name: Package executable
+        run: pyinstaller --noconsole --onefile --hidden-import=openpyxl --name "寿险保全运维助手" main.py
+
+      - name: Assemble release package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force release_pkg/config, release_pkg/data | Out-Null
+          Copy-Item "dist/寿险保全运维助手.exe" "release_pkg/寿险保全运维助手.exe"
+          Copy-Item "config/rules.yaml" "release_pkg/config/rules.yaml"
+          Copy-Item "data/history_tickets.xlsx" "release_pkg/data/history_tickets.xlsx"
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: life-ops-helper-windows
+          path: release_pkg/
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: release_pkg/**
+          generate_release_notes: true
