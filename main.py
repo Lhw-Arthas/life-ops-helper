@@ -92,11 +92,10 @@ class OperationsApp:
         split.add(left, weight=1)
         split.add(right, weight=4)
         ttk.Label(left, text="工单（按运维号聚合）", font=("Segoe UI", 10, "bold")).pack(anchor="w", pady=4)
-        self.ticket_tree = ttk.Treeview(left, columns=("ticket", "status", "system"), show="headings", height=20)
+        self.ticket_tree = self._scrolled_tree(left, columns=("ticket", "status", "system"), show="headings", height=20)
         for col, title, width in (("ticket", "运维号", 130), ("status", "状态", 70), ("system", "所属系统", 100)):
             self.ticket_tree.heading(col, text=title)
             self.ticket_tree.column(col, width=width, stretch=True)
-        self.ticket_tree.pack(fill="both", expand=True)
         self.ticket_tree.bind("<<TreeviewSelect>>", self._select_ticket)
         ttk.Button(left, text="单条沉淀入历史库", command=self.save_current_ticket).pack(fill="x", pady=5)
         ttk.Label(right, text="实体提取（可修改，模板实时刷新）", font=("Segoe UI", 10, "bold")).pack(anchor="w", pady=(4, 2))
@@ -123,12 +122,41 @@ class OperationsApp:
         self.opinion_text = self._text_with_copy(opinion_box)
         bottom = ttk.Labelframe(right, text="Top 3 历史相似工单（双击引用历史意见）")
         bottom.pack(fill="x", pady=4)
-        self.similar_tree = ttk.Treeview(bottom, columns=("ticket", "score", "title", "opinion"), show="headings", height=4)
+        self.similar_tree = self._scrolled_tree(bottom, columns=("ticket", "score", "title", "opinion"), show="headings", height=4)
         for col, title, width in (("ticket", "运维号", 125), ("score", "相似度", 70), ("title", "标题", 240), ("opinion", "历史意见", 500)):
             self.similar_tree.heading(col, text=title)
             self.similar_tree.column(col, width=width, stretch=True)
-        self.similar_tree.pack(fill="x")
         self.similar_tree.bind("<Double-1>", self._use_similar_opinion)
+
+    @staticmethod
+    def _scrolled_tree(parent, **tree_options):
+        frame = ttk.Frame(parent)
+        frame.pack(fill="both", expand=True, padx=8, pady=4)
+        tree = ttk.Treeview(frame, **tree_options)
+        vertical = ttk.Scrollbar(frame, orient="vertical", command=tree.yview)
+        horizontal = ttk.Scrollbar(frame, orient="horizontal", command=tree.xview)
+        tree.configure(yscrollcommand=vertical.set, xscrollcommand=horizontal.set)
+        tree.grid(row=0, column=0, sticky="nsew")
+        vertical.grid(row=0, column=1, sticky="ns")
+        horizontal.grid(row=1, column=0, sticky="ew")
+        frame.rowconfigure(0, weight=1)
+        frame.columnconfigure(0, weight=1)
+        return tree
+
+    @staticmethod
+    def _scrolled_listbox(parent, **list_options):
+        frame = ttk.Frame(parent)
+        frame.pack(fill="both", expand=True, pady=4)
+        listbox = tk.Listbox(frame, **list_options)
+        vertical = ttk.Scrollbar(frame, orient="vertical", command=listbox.yview)
+        horizontal = ttk.Scrollbar(frame, orient="horizontal", command=listbox.xview)
+        listbox.configure(yscrollcommand=vertical.set, xscrollcommand=horizontal.set)
+        listbox.grid(row=0, column=0, sticky="nsew")
+        vertical.grid(row=0, column=1, sticky="ns")
+        horizontal.grid(row=1, column=0, sticky="ew")
+        frame.rowconfigure(0, weight=1)
+        frame.columnconfigure(0, weight=1)
+        return listbox
 
     def _text_with_copy(self, parent):
         frame = ttk.Frame(parent)
@@ -148,8 +176,7 @@ class OperationsApp:
         panes.add(left, weight=1)
         panes.add(right, weight=3)
         ttk.Label(left, text="规则优先级（从上至下）").pack(anchor="w")
-        self.rule_list = tk.Listbox(left, exportselection=False, selectmode="extended")
-        self.rule_list.pack(fill="both", expand=True, pady=4)
+        self.rule_list = self._scrolled_listbox(left, exportselection=False, selectmode="extended")
         self.rule_list.bind("<<ListboxSelect>>", self._select_rule)
         actions = ttk.Frame(left)
         actions.pack(fill="x")
@@ -190,11 +217,10 @@ class OperationsApp:
         ttk.Button(top, text="执行本地模型训练", command=self.train_local).pack(side="left", padx=3)
         self.rule_recommendations = []
         ttk.Label(self.history_tab, text="规则库智能优化建议（勾选新增规则草稿或关键词扩充建议后同步）").pack(anchor="w", padx=10)
-        self.recommendation_tree = ttk.Treeview(self.history_tab, columns=("checked", "title", "detail"), show="headings", height=14)
+        self.recommendation_tree = self._scrolled_tree(self.history_tab, columns=("checked", "title", "detail"), show="headings", height=14)
         for col, title, width in (("checked", "同步", 55), ("title", "建议 / 规则统计", 360), ("detail", "说明", 650)):
             self.recommendation_tree.heading(col, text=title)
             self.recommendation_tree.column(col, width=width, stretch=True)
-        self.recommendation_tree.pack(fill="both", expand=True, padx=8, pady=4)
         self.recommendation_tree.bind("<Button-1>", self._toggle_recommendation)
         actions = ttk.Frame(self.history_tab)
         actions.pack(fill="x", padx=8, pady=6)
