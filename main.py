@@ -148,7 +148,7 @@ class OperationsApp:
         panes.add(left, weight=1)
         panes.add(right, weight=3)
         ttk.Label(left, text="规则优先级（从上至下）").pack(anchor="w")
-        self.rule_list = tk.Listbox(left, exportselection=False)
+        self.rule_list = tk.Listbox(left, exportselection=False, selectmode="extended")
         self.rule_list.pack(fill="both", expand=True, pady=4)
         self.rule_list.bind("<<ListboxSelect>>", self._select_rule)
         actions = ttk.Frame(left)
@@ -198,7 +198,8 @@ class OperationsApp:
         self.recommendation_tree.bind("<Button-1>", self._toggle_recommendation)
         actions = ttk.Frame(self.history_tab)
         actions.pack(fill="x", padx=8, pady=6)
-        ttk.Button(actions, text="重新分析规则库", command=self._analyze_rule_library).pack(side="left")
+        ttk.Button(actions, text="一键全选", command=self._select_all_recommendations).pack(side="left")
+        ttk.Button(actions, text="重新分析规则库", command=self._analyze_rule_library).pack(side="left", padx=6)
         ttk.Button(actions, text="一键同步更新至 rules.yaml", command=self._sync_recommendations).pack(side="right")
 
     def _all_text(self, record):
@@ -381,6 +382,15 @@ class OperationsApp:
                                                 "命中 {} 单；未命中 {} 单（同系统+请求类型至少 3 单才生成新增规则草稿）".format(
                                                     result["matched_count"], result["unmatched_count"])))
 
+    def _select_all_recommendations(self):
+        for index, suggestion in enumerate(self.rule_recommendations):
+            suggestion["selected"] = True
+            item = "rec-{}".format(index)
+            if self.recommendation_tree.exists(item):
+                values = list(self.recommendation_tree.item(item, "values"))
+                values[0] = "☑"
+                self.recommendation_tree.item(item, values=values)
+
     def _toggle_recommendation(self, event):
         item = self.recommendation_tree.identify_row(event.y)
         column = self.recommendation_tree.identify_column(event.x)
@@ -424,11 +434,15 @@ class OperationsApp:
                         break
         updated_config["rules"] = updated_rules
         backup_path = self.config_path + ".bak"
+        backup_created = False
         try:
             import shutil
             import tempfile
-            shutil.copy2(self.config_path, backup_path)
-            directory = os.path.dirname(self.config_path)
+            directory = os.path.dirname(os.path.abspath(self.config_path))
+            os.makedirs(directory, exist_ok=True)
+            if os.path.isfile(self.config_path):
+                shutil.copy2(self.config_path, backup_path)
+                backup_created = True
             with tempfile.NamedTemporaryFile("w", encoding="utf-8", newline="", dir=directory,
                                              suffix=".tmp", delete=False) as stream:
                 yaml.safe_dump(updated_config, stream, allow_unicode=True, sort_keys=False)
@@ -446,7 +460,8 @@ class OperationsApp:
         self.rules = updated_rules
         self._refresh_rule_list()
         self._analyze_rule_library()
-        messagebox.showinfo("同步完成", "已更新 rules.yaml，并备份原文件至 rules.yaml.bak。规则已在 Tab 2 同步生效。")
+        backup_note = "原文件已备份至 rules.yaml.bak。" if backup_created else "原文件不存在，已创建 rules.yaml（无旧文件可备份）。"
+        messagebox.showinfo("同步完成", "已更新 rules.yaml。{}规则已在 Tab 2 同步生效。".format(backup_note))
 
 
     def _refresh_rule_list(self):
@@ -480,10 +495,14 @@ class OperationsApp:
         self._select_rule()
 
     def _delete_rule(self):
-        selected = self.rule_list.curselection()
-        if selected:
-            del self.rules[selected[0]]
-            self._refresh_rule_list()
+        selected = list(self.rule_list.curselection())
+        if not selected:
+            return
+        for index in reversed(selected):
+            del self.rules[index]
+        self._refresh_rule_list()
+        self.config["rules"] = self.rules
+
 
     def _move_rule(self, offset):
         selected = self.rule_list.curselection()
